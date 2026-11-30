@@ -10,7 +10,7 @@ env:
   IMAGE_NAME: my-python-app
   AZURE_RESOURCE_GROUP: my-rg
   ACI_NAME: my-container-instance
-  ACI_DNS_LABEL: my-unique-dns-label
+  ACI_DNS_LABEL: kapil-python-app
   APP_PORT: 8000
 
 jobs:
@@ -66,14 +66,15 @@ jobs:
 
       - name: Deploy to Azure Container Instance
         run: |
+          TIMESTAMP=$(date +%Y%m%d%H%M%S)
           az container create \
             --resource-group ${{ env.AZURE_RESOURCE_GROUP }} \
-            --name ${{ env.ACI_NAME }} \
+            --name ${{ env.ACI_NAME }}-$TIMESTAMP \
             --image ${{ secrets.DOCKERHUB_USERNAME }}/${{ env.IMAGE_NAME }}:${{ github.sha }} \
             --registry-login-server index.docker.io \
             --registry-username ${{ secrets.DOCKERHUB_USERNAME }} \
             --registry-password ${{ secrets.DOCKERHUB_TOKEN }} \
-            --dns-name-label ${{ env.ACI_DNS_LABEL }} \
+            --dns-name-label ${{ env.ACI_DNS_LABEL }}-$TIMESTAMP \
             --ip-address Public \
             --ports ${{ env.APP_PORT }} \
             --os-type Linux \
