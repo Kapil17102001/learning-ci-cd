@@ -66,15 +66,24 @@ jobs:
 
       - name: Deploy to Azure Container Instance
         run: |
-          TIMESTAMP=$(date +%Y%m%d%H%M%S)
+          if az container show \
+            --resource-group ${{ env.AZURE_RESOURCE_GROUP }} \
+            --name ${{ env.ACI_NAME }} &>/dev/null; then
+            echo "Deleting existing container instance ${{ env.ACI_NAME }}..."
+            az container delete \
+              --resource-group ${{ env.AZURE_RESOURCE_GROUP }} \
+              --name ${{ env.ACI_NAME }} \
+              --yes
+          fi
+
           az container create \
             --resource-group ${{ env.AZURE_RESOURCE_GROUP }} \
-            --name ${{ env.ACI_NAME }}-$TIMESTAMP \
+            --name ${{ env.ACI_NAME }} \
             --image ${{ secrets.DOCKERHUB_USERNAME }}/${{ env.IMAGE_NAME }}:${{ github.sha }} \
             --registry-login-server index.docker.io \
             --registry-username ${{ secrets.DOCKERHUB_USERNAME }} \
             --registry-password ${{ secrets.DOCKERHUB_TOKEN }} \
-            --dns-name-label ${{ env.ACI_DNS_LABEL }}-$TIMESTAMP \
+            --dns-name-label ${{ env.ACI_DNS_LABEL }} \
             --ip-address Public \
             --ports ${{ env.APP_PORT }} \
             --os-type Linux \
