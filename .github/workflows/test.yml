@@ -66,16 +66,6 @@ jobs:
 
       - name: Deploy to Azure Container Instance
         run: |
-          if az container show \
-            --resource-group ${{ env.AZURE_RESOURCE_GROUP }} \
-            --name ${{ env.ACI_NAME }} &>/dev/null; then
-            echo "Deleting existing container instance ${{ env.ACI_NAME }}..."
-            az container delete \
-              --resource-group ${{ env.AZURE_RESOURCE_GROUP }} \
-              --name ${{ env.ACI_NAME }} \
-              --yes
-          fi
-
           az container create \
             --resource-group ${{ env.AZURE_RESOURCE_GROUP }} \
             --name ${{ env.ACI_NAME }} \
