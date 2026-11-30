@@ -74,5 +74,5 @@ jobs:
             --registry-username ${{ secrets.DOCKERHUB_USERNAME }} \
             --registry-password ${{ secrets.DOCKERHUB_TOKEN }} \
             --dns-name-label ${{ env.ACI_DNS_LABEL }} \
-            --ports ${{ env.APP_PORT }}
+            --ports ${{ env.APP_PORT }} \
             --os-type Linux
