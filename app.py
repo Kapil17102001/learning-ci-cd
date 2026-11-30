@@ -8,7 +8,7 @@ def hello_word():
     """Return a JSON greeting for the /helloWord endpoint."""
     return jsonify({"message": "Hello World"}), 200
 
-@app.router("/testK1",methods=["GET"])
+@app.route("/testK1",methods=["GET"])
 def testK1():
     return jsonify({"message":"testK1"}),200
 
