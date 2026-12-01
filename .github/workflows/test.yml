@@ -9,8 +9,10 @@ on:
 env:
   IMAGE_NAME: my-python-app
   AZURE_RESOURCE_GROUP: my-rg
-  ACI_NAME: my-container-instance
-  ACI_DNS_LABEL: kapil-python-app
+  ACI_NAME_PREFIX: my-container-instance
+  ACI_DNS_PREFIX: kapil-python-app
+  TM_PROFILE_NAME: kapil-python-app-tm
+  TM_DNS_NAME: kapil-python-app-tm
   APP_PORT: 8000
 
 jobs:
@@ -64,18 +66,110 @@ jobs:
         with:
           creds: ${{ secrets.AZURE_CREDENTIALS }}
 
-      - name: Deploy to Azure Container Instance
+      - name: Deploy Blue-Green to ACI and Traffic Manager
         run: |
+          RG="${{ env.AZURE_RESOURCE_GROUP }}"
+          TM="${{ env.TM_PROFILE_NAME }}"
+          IMAGE="${{ secrets.DOCKERHUB_USERNAME }}/${{ env.IMAGE_NAME }}:${{ github.sha }}"
+
+          # 1. Ensure Azure Traffic Manager profile exists (Weighted routing + health probe on port 8000)
+          if ! az network traffic-manager profile show \
+            --resource-group "$RG" \
+            --name "$TM" &>/dev/null; then
+            echo "Creating Traffic Manager profile $TM..."
+            az network traffic-manager profile create \
+              --resource-group "$RG" \
+              --name "$TM" \
+              --routing-method Weighted \
+              --unique-dns-name "${{ env.TM_DNS_NAME }}" \
+              --ttl 10 \
+              --monitor-protocol HTTP \
+              --monitor-port "${{ env.APP_PORT }}" \
+              --monitor-path /helloWord
+          fi
+
+          # 2. Read current Traffic Manager endpoint states to pick the idle slot
+          BLUE_STATUS=$(az network traffic-manager endpoint show \
+            --resource-group "$RG" --profile-name "$TM" --name blue --type externalEndpoints \
+            --query endpointStatus -o tsv 2>/dev/null || echo "None")
+          BLUE_WEIGHT=$(az network traffic-manager endpoint show \
+            --resource-group "$RG" --profile-name "$TM" --name blue --type externalEndpoints \
+            --query weight -o tsv 2>/dev/null || echo "0")
+
+          GREEN_STATUS=$(az network traffic-manager endpoint show \
+            --resource-group "$RG" --profile-name "$TM" --name green --type externalEndpoints \
+            --query endpointStatus -o tsv 2>/dev/null || echo "None")
+          GREEN_WEIGHT=$(az network traffic-manager endpoint show \
+            --resource-group "$RG" --profile-name "$TM" --name green --type externalEndpoints \
+            --query weight -o tsv 2>/dev/null || echo "0")
+
+          BLUE_WEIGHT=${BLUE_WEIGHT:-0}
+          GREEN_WEIGHT=${GREEN_WEIGHT:-0}
+
+          if [ "$BLUE_STATUS" = "None" ] && [ "$GREEN_STATUS" = "None" ]; then
+            ACTIVE_SLOT=""
+            TARGET_SLOT="blue"
+          elif [ "$BLUE_STATUS" = "Enabled" ] && { [ "$GREEN_STATUS" != "Enabled" ] || [ "$BLUE_WEIGHT" -ge "$GREEN_WEIGHT" ]; }; then
+            ACTIVE_SLOT="blue"
+            TARGET_SLOT="green"
+          elif [ "$GREEN_STATUS" = "Enabled" ]; then
+            ACTIVE_SLOT="green"
+            TARGET_SLOT="blue"
+          else
+            ACTIVE_SLOT=""
+            TARGET_SLOT="blue"
+          fi
+
+          echo "Active slot: ${ACTIVE_SLOT:-none} -> Deploying to slot: $TARGET_SLOT"
+
+          # 3. Deploy the new image in-place to the target slot container
+          TARGET_ACI="${{ env.ACI_NAME_PREFIX }}-$TARGET_SLOT"
+          TARGET_DNS="${{ env.ACI_DNS_PREFIX }}-$TARGET_SLOT"
+
           az container create \
-            --resource-group ${{ env.AZURE_RESOURCE_GROUP }} \
-            --name ${{ env.ACI_NAME }} \
-            --image ${{ secrets.DOCKERHUB_USERNAME }}/${{ env.IMAGE_NAME }}:${{ github.sha }} \
+            --resource-group "$RG" \
+            --name "$TARGET_ACI" \
+            --image "$IMAGE" \
             --registry-login-server index.docker.io \
-            --registry-username ${{ secrets.DOCKERHUB_USERNAME }} \
-            --registry-password ${{ secrets.DOCKERHUB_TOKEN }} \
-            --dns-name-label ${{ env.ACI_DNS_LABEL }} \
+            --registry-username "${{ secrets.DOCKERHUB_USERNAME }}" \
+            --registry-password "${{ secrets.DOCKERHUB_TOKEN }}" \
+            --dns-name-label "$TARGET_DNS" \
             --ip-address Public \
-            --ports ${{ env.APP_PORT }} \
+            --ports "${{ env.APP_PORT }}" \
             --os-type Linux \
             --cpu 1 \
             --memory 1.5
+
+          TARGET_FQDN=$(az container show \
+            --resource-group "$RG" \
+            --name "$TARGET_ACI" \
+            --query ipAddress.fqdn -o tsv)
+
+          # 4. Ensure the target endpoint exists in Traffic Manager (weights/status are managed manually in Azure Portal)
+          if ! az network traffic-manager endpoint show \
+            --resource-group "$RG" --profile-name "$TM" --name "$TARGET_SLOT" --type externalEndpoints &>/dev/null; then
+            if [ -z "$ACTIVE_SLOT" ]; then
+              INITIAL_STATUS="Enabled"
+            else
+              INITIAL_STATUS="Disabled"
+            fi
+
+            az network traffic-manager endpoint create \
+              --resource-group "$RG" \
+              --profile-name "$TM" \
+              --name "$TARGET_SLOT" \
+              --type externalEndpoints \
+              --target "$TARGET_FQDN" \
+              --endpoint-status "$INITIAL_STATUS"
+          fi
+
+          echo "### Blue-Green Deployment Summary" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Deployed slot**: \`$TARGET_SLOT\` (\`$TARGET_ACI\`)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Direct slot URL**: http://$TARGET_FQDN:${{ env.APP_PORT }}/helloWord" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Traffic Manager URL**: http://${{ env.TM_DNS_NAME }}.trafficmanager.net:${{ env.APP_PORT }}/helloWord" >> "$GITHUB_STEP_SUMMARY"
+          if [ -n "$ACTIVE_SLOT" ]; then
+            echo "- **Currently active slot**: \`$ACTIVE_SLOT\` (routing left unchanged)" >> "$GITHUB_STEP_SUMMARY"
+            echo "- **Next in Azure Portal**: Open Traffic Manager \`$TM\` -> **Endpoints** to enable \`$TARGET_SLOT\`, adjust weights to test, then set \`$ACTIVE_SLOT\` to **Disabled**." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "- **Initial deploy**: \`$TARGET_SLOT\` enabled in Traffic Manager." >> "$GITHUB_STEP_SUMMARY"
+          fi
