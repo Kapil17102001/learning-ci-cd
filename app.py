@@ -10,7 +10,7 @@ def hello_word():
 
 @app.route("/testK1",methods=["GET"])
 def testK1():
-    return jsonify({"message":"testK1"}),200
+    return jsonify({"message":"testK2"}),200
 
 
 if __name__ == "__main__":
